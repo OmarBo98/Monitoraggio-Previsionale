@@ -286,7 +286,7 @@ body{font-family:var(--body);background:var(--bg);color:var(--ink-800);-webkit-f
   <div class="topbar-in">
     <div class="brand">
       <div class="logo"><svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19V5"/><path d="M4 15l5-5 4 3 7-8"/></svg></div>
-      <div class="brand-txt"><b>FluentFinance</b><span>Monitoraggio Previsionale <span style="opacity:.6">· build 2026-12-03a</span></span></div>
+      <div class="brand-txt"><b>FluentFinance</b><span>Monitoraggio Previsionale <span style="opacity:.6">· build 2026-12-03b</span></span></div>
     </div>
     <div class="spacer"></div>
     <div class="topbtns">
@@ -405,12 +405,43 @@ function prevInput(co,key,i,val){const o=(STORE[co]&&STORE[co].prevOv&&STORE[co]
   return `<input type="number" step="100" value="${val!=null?Math.round(val):''}" onchange="setPrevOv('${co}','${key}',${i},this.value)" title="Previsionale modificabile a mano"${ed?' style="border-color:var(--amber);color:var(--amber);font-weight:700"':''}>`;}
 function prevResetBtn(co,keys){return hasPrevOv(co,keys)?`<button type="button" onclick="resetPrevOv('${co}',[${keys.map(k=>`'${k}'`).join(',')}])" style="font-size:11px;font-weight:600;color:var(--ink-600);background:var(--ink-50);border:1px solid var(--line);border-radius:8px;padding:6px 10px;cursor:pointer">↺ Ripristina previsionale</button>`:'';}
 ['sanitech','nsa'].forEach(applyPrevOv);
+/* ---- consuntivo per anni passati (fatture caricate con una data di anni precedenti) ---- */
+const HIST_BASE={};
+for(const co of ['sanitech','nsa']){const d=DATA[co];const cp=o=>{const r={};for(const y in o)r[y]=(o[y]||[]).slice();return r;};
+  HIST_BASE[co]={ricavi:cp(d.ricavi),costiMain:cp(d.costiMain),costiBuste:cp(d.costiBuste),costiTot:cp(d.costiTot),ricYears:d.ricYears.slice(),costYears:d.costYears.slice()};}
+function applyHistOv(co){
+  const d=DATA[co], b=HIST_BASE[co], hist=(STORE[co]&&STORE[co].hist)||{ricavi:{},costiOper:{},buste:{}};
+  const isY=k=>/^\d{4}$/.test(k);
+  // 1) riparti dal baseline per le colonne-anno (lasciando stare prev26/prog26/2026, gestite altrove)
+  for(const arr of ['ricavi','costiMain','costiBuste','costiTot']){
+    for(const k in d[arr]) if(isY(k)&&k!=='2026') delete d[arr][k];
+    for(const y in b[arr]) if(isY(y)&&y!=='2026') d[arr][y]=b[arr][y].slice();
+  }
+  d.ricYears=b.ricYears.slice(); d.costYears=b.costYears.slice();
+  // 2) applica gli override per anno (!=2026) presi dalle fatture caricate
+  const ensure=(arr,y)=>{ if(!d[arr][y]) d[arr][y]=Array(12).fill(null); return d[arr][y]; };
+  const addYear=(list,y)=>{ if(!list.includes(y)){list.push(y);list.sort();} };
+  function setMonth(kind,y,mi,val){
+    if(!YEAR_COLORS[y])YEAR_COLORS[y]='#94a3b8';
+    if(kind==='ricavi'){ ensure('ricavi',y)[mi]=val; addYear(d.ricYears,y); }
+    else { const arr=kind==='costiOper'?'costiMain':'costiBuste'; ensure(arr,y)[mi]=val;
+      const cm=ensure('costiMain',y),cb=ensure('costiBuste',y),ct=ensure('costiTot',y);
+      ct[mi]=(cm[mi]||0)+(cb[mi]||0); addYear(d.costYears,y); }
+  }
+  for(const kind of ['ricavi','costiOper','buste']){const o=hist[kind]||{};
+    for(const mk in o){const p=mk.split('-'),y=p[0],mi=+p[1]; if(y==='2026')continue; setMonth(kind,y,mi,o[mk]);}}
+}
+['sanitech','nsa'].forEach(co=>recomputeOverrides(co)); // ricostruisce consuntivo + storico dalle fatture e applica gli anni passati
 const uid=()=>Date.now().toString(36)+'-'+Math.random().toString(36).slice(2,7);
 /* rebuild flat month overrides from the list of uploaded files (chronological, last wins) */
 function recomputeOverrides(co){
-  const t={ricavi:{},costiOper:{},buste:{},flussi:{}}, wk={};
+  const t={ricavi:{},costiOper:{},buste:{},flussi:{}}, hist={ricavi:{},costiOper:{},buste:{}}, wk={};
   STORE[co].uploads.slice().sort((a,b)=>a.ts-b.ts).forEach(u=>{
-    for(const m in u.months)t[u.target][m]=u.months[m];
+    const uy=u.year||2026;
+    for(const m in u.months){
+      if(uy===2026)t[u.target][m]=u.months[m];      // consuntivo 2026 (invariato)
+      if(hist[u.target])hist[u.target][uy+'-'+(+m)]=u.months[m]; // versione con anno (storico)
+    }
     if(u.weeks)for(const k in u.weeks){
       const src=u.weeks[k];
       // una stessa settimana ISO a cavallo d'anno (es. 2025-W01 = fine dic 2024 + inizio gen 2025) può arrivare
@@ -426,12 +457,14 @@ function recomputeOverrides(co){
       }
     }
   });
-  STORE[co].ricavi=t.ricavi;STORE[co].costiOper=t.costiOper;STORE[co].buste=t.buste;STORE[co].flussi=t.flussi;STORE[co].weeks=wk;
+  STORE[co].ricavi=t.ricavi;STORE[co].costiOper=t.costiOper;STORE[co].buste=t.buste;STORE[co].flussi=t.flussi;STORE[co].weeks=wk;STORE[co].hist=hist;
+  if(typeof applyHistOv==='function')applyHistOv(co);
 }
-function addUpload(co,kind,target,filename,months,weeks,openings){
+function addUpload(co,kind,target,filename,months,weeks,openings,year){
   const rec={id:uid(),kind,target,filename,ts:Date.now(),months};
   if(weeks&&Object.keys(weeks).length)rec.weeks=weeks;
   if(openings&&openings.length)rec.openings=openings;
+  if(year)rec.year=+year;
   STORE[co].uploads.push(rec);
   recomputeOverrides(co);saveStore();
 }
@@ -1314,7 +1347,7 @@ function bindUploads(root){
   });
 }
 function goView(v){state.view=v;render();window.scrollTo({top:0,behavior:'smooth'});}
-function resetCo(){if(!confirm('Azzerare tutti i dati caricati per '+DATA[state.co].short+'? Verranno rimossi tutti i file e i mesi torneranno ai valori del previsionale/Excel.'))return;STORE[state.co]={ricavi:{},costiOper:{},buste:{},flussi:{},uploads:[],prevOv:{}};EDITING=null;applyPrevOv(state.co);saveStore();render();}
+function resetCo(){if(!confirm('Azzerare tutti i dati caricati per '+DATA[state.co].short+'? Verranno rimossi tutti i file e i mesi torneranno ai valori del previsionale/Excel.'))return;STORE[state.co]={ricavi:{},costiOper:{},buste:{},flussi:{},uploads:[],prevOv:{},hist:{ricavi:{},costiOper:{},buste:{}}};EDITING=null;applyPrevOv(state.co);recomputeOverrides(state.co);saveStore();render();}
 
 /* ---- file handling ---- */
 function handleFiles(kind,files){
@@ -1574,39 +1607,42 @@ function parseAmount(v){
   const n=parseFloat(s); if(isNaN(n))return null; return neg?-n:n;
 }
 function aggregateFatture(p){
-  const sc=p.scope, months=Array(12).fill(0),counts=Array(12).fill(0);let skipped=0,other=0;
+  const sc=p.scope, buckets={};let skipped=0,other=0; // buckets: chiave 'AAAA-M' -> {sum,count} (anni passati inclusi)
   p.rows.forEach(r=>{const dt=parseDate(r[p.dateIdx]);const a=parseAmount(r[p.amtIdx]);if(dt==null||a==null){skipped++;return;}
-    if(sc&&sc.mode==='manual'){ if(!rowInScope(dt,sc)){other++;return;} }
-    else { if(dt.getFullYear()!==YEAR){other++;return;} }
-    months[dt.getMonth()]+=a;counts[dt.getMonth()]++;});
-  return {months,counts,skipped,other};
+    if(sc&&sc.mode==='manual'){ if(!rowInScope(dt,sc)){other++;return;} } // auto: tiene tutti gli anni
+    const k=dt.getFullYear()+'-'+dt.getMonth(); const bk=buckets[k]||(buckets[k]={sum:0,count:0}); bk.sum+=a; bk.count++;});
+  return {buckets,skipped,other};
 }
 function renderFatturePreview(kind){
   const p=PARSE[kind]; const body=document.getElementById('body-'+kind); if(!p||!body)return;
   const agg=aggregateFatture(p);
   const opts=(sel)=>p.headers.map((h,i)=>`<option value="${i}" ${i===sel?'selected':''}>${h}</option>`).join('');
+  const bkeys=Object.keys(agg.buckets).sort((a,b)=>{const A=a.split('-').map(Number),B=b.split('-').map(Number);return A[0]-B[0]||A[1]-B[1];});
+  const years=[...new Set(bkeys.map(k=>k.split('-')[0]))];
   let rows='';
-  for(let i=0;i<12;i++){const has=agg.counts[i]>0;rows+=`<tr class="${has?'has':''}"><td>${MESI_FULL[i]}</td><td class="r">${agg.counts[i]||''}</td><td class="r"><input type="number" step="0.01" data-mi="${i}" value="${has?agg.months[i].toFixed(2):''}" placeholder="—"></td></tr>`;}
-  const totFound=agg.months.reduce((s,x)=>s+x,0);
+  bkeys.forEach(k=>{const pp=k.split('-').map(Number),mi=pp[1],y=pp[0],b=agg.buckets[k];rows+=`<tr class="has"><td>${MESI_FULL[mi]} ${y}</td><td class="r">${b.count||''}</td><td class="r"><input type="number" step="0.01" data-mk="${k}" value="${b.sum.toFixed(2)}" placeholder="—"></td></tr>`;});
+  if(!rows)rows=`<tr><td colspan="3" style="color:var(--ink-400);padding:10px">Nessuna riga con data valida nei periodi scelti.</td></tr>`;
+  const totFound=bkeys.reduce((s,k)=>s+agg.buckets[k].sum,0);
   body.innerHTML=`
     <div class="map-row">
       <div><label>Colonna data</label><select class="sel" data-role="date">${opts(p.dateIdx)}</select></div>
       <div><label>Colonna importo</label><select class="sel" data-role="amt">${opts(p.amtIdx)}</select></div>
     </div>
     <div class="msg info">${scopeNote(p.scope)}</div>
-    <div class="msg ${agg.other>0?'warn':'ok'}">${p.fname} · ${p.rows.length} righe · ${totFound?eur(totFound):'0 €'}${agg.other?` · ${agg.other} righe fuori dai periodi scelti ignorate`:''}${agg.skipped?` · ${agg.skipped} righe non lette`:''}</div>
+    <div class="msg ${agg.other>0?'warn':'ok'}">${p.fname} · ${p.rows.length} righe · ${totFound?eur(totFound):'0 €'}${years.length>1?` · anni rilevati: ${years.join(', ')}`:(years.length?` · anno ${years[0]}`:'')}${agg.other?` · ${agg.other} righe fuori dai periodi scelti ignorate`:''}${agg.skipped?` · ${agg.skipped} righe non lette`:''}</div>
     <div class="prev"><table class="prev-table"><thead><tr><th>Mese</th><th class="r">Fatt.</th><th class="r">Importo €</th></tr></thead><tbody>${rows}</tbody></table></div>
     <div class="actions"><button class="btn btn-primary" data-role="apply">Applica al consuntivo</button><button class="btn btn-ghost" data-role="cancel">Annulla</button></div>`;
   body.querySelectorAll('select[data-role]').forEach(sel=>sel.addEventListener('change',()=>{const r=sel.dataset.role;if(r==='date')p.dateIdx=+sel.value;else p.amtIdx=+sel.value;renderFatturePreview(kind);}));
   body.querySelector('[data-role="cancel"]').addEventListener('click',()=>{PARSE[kind]=null;render();});
   body.querySelector('[data-role="apply"]').addEventListener('click',()=>{
     const target=kind==='emesse'?'ricavi':'costiOper';
-    const months={}; let n=0;
-    body.querySelectorAll('input[data-mi]').forEach(inp=>{const mi=+inp.dataset.mi;const val=inp.value.trim();if(val!==''){months[mi]=Math.round(parseFloat(val)*100)/100;n++;}});
+    const byYear={}; let n=0;
+    body.querySelectorAll('input[data-mk]').forEach(inp=>{const mk=inp.dataset.mk;const val=inp.value.trim();if(val==='')return;const pp=mk.split('-'),y=pp[0],mi=+pp[1];(byYear[y]=byYear[y]||{})[mi]=Math.round(parseFloat(val)*100)/100;n++;});
     const co=(p.scope&&p.scope.co)||state.co;
-    addUpload(co,kind,target,p.fname,months);
+    const yrs=Object.keys(byYear).sort();
+    yrs.forEach(y=>{const fn=yrs.length>1?`${p.fname} (${y})`:p.fname; addUpload(co,kind,target,fn,byYear[y],null,null,+y);});
     state.co=co;PARSE[kind]=null;render();
-    setTimeout(()=>{const b=document.getElementById('body-'+kind);if(b)b.innerHTML=`<div class="msg ok">Applicati ${n} mesi ai ${kind==='emesse'?'ricavi':'costi operativi'} di <b>${DATA[co].short}</b>. Il file è ora in <b>File caricati</b>.</div>`;},30);
+    setTimeout(()=>{const b=document.getElementById('body-'+kind);if(b)b.innerHTML=`<div class="msg ok">Applicati ${n} mesi (${yrs.join(', ')}) ai ${kind==='emesse'?'ricavi':'costi operativi'} di <b>${DATA[co].short}</b>. Il file è ora in <b>File caricati</b>.</div>`;},30);
   });
 }
 
@@ -1807,8 +1843,9 @@ function renderBustePreview(){
     const t=p.files.reduce((s,f)=>s+(parseFloat(f.val)||0),0);
     const per=Math.round((t/ms.length)*100)/100;
     const monthsObj={}; ms.forEach(m=>monthsObj[m]=per);
+    const by=(sc.monthKeys&&sc.monthKeys.length)?+sc.monthKeys[0].split('-')[0]:(sc.year||YEAR);
     const label=p.files.length===1?p.files[0].name:`${p.files.length} cedolini · ${msLabel}`;
-    addUpload(co,'buste','buste',label,monthsObj);
+    addUpload(co,'buste','buste',label,monthsObj,null,null,by);
     state.co=co; PARSE.buste=null; render();
     setTimeout(()=>{const b=document.getElementById('body-buste');if(b)b.innerHTML=`<div class="msg ok">Applicato ${eur(t)} alle buste di <b>${DATA[co].short}</b> (${msLabel}). Il file è ora in <b>File caricati</b>.</div>`;},30);
   });
@@ -1859,7 +1896,7 @@ function viewFileCaricati(d){
           <button class="btn btn-danger btn-sm" data-del="${u.id}">Elimina</button>
         </div>
       </div>
-      <div class="frow-sub"><span class="fmeta">${m.lab} · ${months.length} ${months.length===1?'mese':'mesi'} · ${when}</span><span class="ftotal">${eur(tot)}</span></div>
+      <div class="frow-sub"><span class="fmeta">${m.lab}${u.year&&u.year!==YEAR?` · <b>anno ${u.year}</b>`:''} · ${months.length} ${months.length===1?'mese':'mesi'} · ${when}</span><span class="ftotal">${eur(tot)}</span></div>
       <div class="fmonths">${chips}</div>
       ${editing?fileEditor(u):''}
     </div>`;
@@ -1920,6 +1957,7 @@ function applyImport(mode){
   }
   STORE=migrate(STORE);
   ['sanitech','nsa'].forEach(applyPrevOv);
+  ['sanitech','nsa'].forEach(co=>recomputeOverrides(co));
   saveStore(); IMPORT_PENDING=null; EDITING=null; render();
   setTimeout(()=>{const b=document.getElementById('backupBody');if(b)b.innerHTML=`<div class="msg ok">Backup importato (${mode==='replace'?'sostituzione':'unione'}) e applicato al monitoraggio.</div>`;},30);
 }
