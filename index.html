@@ -286,7 +286,7 @@ body{font-family:var(--body);background:var(--bg);color:var(--ink-800);-webkit-f
   <div class="topbar-in">
     <div class="brand">
       <div class="logo"><svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19V5"/><path d="M4 15l5-5 4 3 7-8"/></svg></div>
-      <div class="brand-txt"><b>FluentFinance</b><span>Monitoraggio Previsionale <span style="opacity:.6">· build 2026-11-16h</span></span></div>
+      <div class="brand-txt"><b>FluentFinance</b><span>Monitoraggio Previsionale <span style="opacity:.6">· build 2026-12-03a</span></span></div>
     </div>
     <div class="spacer"></div>
     <div class="topbtns">
@@ -364,6 +364,7 @@ function migrate(s){
     s[co].accantonamenti.iva=s[co].accantonamenti.iva||{};
     s[co].accantonamenti.tfr=s[co].accantonamenti.tfr||{};
     s[co].weeks=s[co].weeks||{};
+    s[co].prevOv=s[co].prevOv||{}; // modifiche manuali al previsionale (2026 e 2027), per mese
   }
   return s;
 }
@@ -371,6 +372,39 @@ function loadStore(){ try{return migrate(JSON.parse(localStorage.getItem(SKEY)))
 function saveStore(){ try{localStorage.setItem(SKEY,JSON.stringify(STORE))}catch(e){} }
 let STORE=loadStore();
 const hasOv=(o,i)=>Object.prototype.hasOwnProperty.call(o,String(i));
+/* ---- previsionale modificabile a mano (2026 e 2027) ---- */
+const PREV_BASE={};
+for(const co of ['sanitech','nsa']){const d=DATA[co];PREV_BASE[co]={
+  r26:(d.ricavi.prev26||[]).slice(),ct26:(d.costiTot.prev26||[]).slice(),cm26:(d.costiMain.prev26||[]).slice(),cb26:(d.costiBuste.prev26||[]).slice(),
+  r27:(d.prev27&&d.prev27.ricavi||[]).slice(),cm27:(d.prev27&&d.prev27.costiMain||[]).slice(),cb27:(d.prev27&&d.prev27.costiBuste||[]).slice()};}
+function applyPrevOv(co){
+  const d=DATA[co], b=PREV_BASE[co], o=(STORE[co]&&STORE[co].prevOv)||{};
+  const r26=o.r26||{},c26=o.c26||{},r27=o.r27||{},cm27=o.cm27||{},cb27=o.cb27||{};
+  for(let i=0;i<12;i++){
+    d.ricavi.prev26[i]=hasOv(r26,i)?r26[i]:b.r26[i];
+    const ct=hasOv(c26,i)?c26[i]:b.ct26[i]; d.costiTot.prev26[i]=ct;
+    const base=b.ct26[i], f=base?ct/base:1; // il totale costi editato si ripartisce fra operativi e buste
+    d.costiMain.prev26[i]=hasOv(c26,i)?Math.round(b.cm26[i]*f):b.cm26[i];
+    d.costiBuste.prev26[i]=hasOv(c26,i)?Math.round(b.cb26[i]*f):b.cb26[i];
+    if(d.prev27){
+      d.prev27.ricavi[i]=hasOv(r27,i)?r27[i]:b.r27[i];
+      d.prev27.costiMain[i]=hasOv(cm27,i)?cm27[i]:b.cm27[i];
+      d.prev27.costiBuste[i]=hasOv(cb27,i)?cb27[i]:b.cb27[i];
+    }
+  }
+}
+function setPrevOv(co,key,i,raw){
+  const s=String(raw).trim(), v=(s===''?null:parseFloat(s.replace(/\./g,'').replace(',','.')));
+  STORE[co].prevOv=STORE[co].prevOv||{}; const m=STORE[co].prevOv[key]=STORE[co].prevOv[key]||{};
+  if(v==null||isNaN(v)) delete m[i]; else m[i]=Math.round(v);
+  applyPrevOv(co); saveStore(); render();
+}
+function hasPrevOv(co,keys){const o=(STORE[co]&&STORE[co].prevOv)||{};return keys.some(k=>o[k]&&Object.keys(o[k]).length);}
+function resetPrevOv(co,keys){const o=(STORE[co]&&STORE[co].prevOv)||{};keys.forEach(k=>{delete o[k];});applyPrevOv(co);saveStore();render();}
+function prevInput(co,key,i,val){const o=(STORE[co]&&STORE[co].prevOv&&STORE[co].prevOv[key])||{},ed=hasOv(o,i);
+  return `<input type="number" step="100" value="${val!=null?Math.round(val):''}" onchange="setPrevOv('${co}','${key}',${i},this.value)" title="Previsionale modificabile a mano"${ed?' style="border-color:var(--amber);color:var(--amber);font-weight:700"':''}>`;}
+function prevResetBtn(co,keys){return hasPrevOv(co,keys)?`<button type="button" onclick="resetPrevOv('${co}',[${keys.map(k=>`'${k}'`).join(',')}])" style="font-size:11px;font-weight:600;color:var(--ink-600);background:var(--ink-50);border:1px solid var(--line);border-radius:8px;padding:6px 10px;cursor:pointer">↺ Ripristina previsionale</button>`:'';}
+['sanitech','nsa'].forEach(applyPrevOv);
 const uid=()=>Date.now().toString(36)+'-'+Math.random().toString(36).slice(2,7);
 /* rebuild flat month overrides from the list of uploaded files (chronological, last wins) */
 function recomputeOverrides(co){
@@ -680,7 +714,7 @@ function costiSeries(d,cons){
 }
 
 /* ---- tables: previsto vs reale ---- */
-function prevRealTable(prev,real,favorHigh,unit,buste){
+function prevRealTable(prev,real,favorHigh,unit,buste,editCo,editKey){
   let rows='',tp=0,tr=0,any=false,prog=0,tb=0;
   for(let i=0;i<12;i++){
     const p=prev[i],r=real[i],has=r!=null;
@@ -690,7 +724,8 @@ function prevRealTable(prev,real,favorHigh,unit,buste){
     if(has){tr+=r;tp+=(p||0);tb+=bv;any=true;}
     const eff=has?r:(p!=null?p:0); prog+=eff;
     const realeCell=has?(buste?`${eur(r)}<div class="sm">di cui ${eur(bv)} buste</div>`:eur(r)):'—';
-    rows+=`<tr class="${has?'has':''}"><td>${MESI_FULL[i]}</td><td class="r">${p!=null?eur(p):'—'}</td><td class="r">${realeCell}</td><td class="r">${sc}</td><td class="r prog" title="${has?'reale':'previsto'}">${eur(prog)}</td></tr>`;
+    const prevCell=editKey?prevInput(editCo,editKey,i,p):(p!=null?eur(p):'—');
+    rows+=`<tr class="${has?'has':''}"><td>${MESI_FULL[i]}</td><td class="r">${prevCell}</td><td class="r">${realeCell}</td><td class="r">${sc}</td><td class="r prog" title="${has?'reale':'previsto'}">${eur(prog)}</td></tr>`;
   }
   const dv=tr-tp,good=favorHigh?dv>=0:dv<=0;
   const totReale=buste?`${eur(tr)}<div class="sm">di cui ${eur(tb)} buste</div>`:eur(tr);
@@ -799,9 +834,9 @@ function viewRicavi(d,cons){
   if(!isT)q(()=>drawLine(rk,{series:ricaviSeries(d,cons).map(s=>({...s,hidden:isOff(rk,s.key)}))}));
   q(()=>{const bars=d.ricYears.map(y=>({label:y,value:sum(d.ricavi[y]),color:YEAR_COLORS[y]}));bars.push({label:'2026',value:sum(d.ricavi.prev26),color:C_PREV,tag:'previsto'});drawBars('ricAnno',{bars});});
   const tot=sum(d.ricavi.prev26),max=Math.max(...d.ricavi.prev26),maxI=d.ricavi.prev26.indexOf(max),min=Math.min(...d.ricavi.prev26),minI=d.ricavi.prev26.indexOf(min);
-  const main=isT?prevRealTable(d.ricavi.prev26,cons.ricavi,true):legendHTML(rk,ricaviSeries(d,cons))+`<div id="${rk}"></div>`;
+  const main=isT?prevRealTable(d.ricavi.prev26,cons.ricavi,true,null,null,state.co,'r26'):legendHTML(rk,ricaviSeries(d,cons))+`<div id="${rk}"></div>`;
   return `
-  <div class="panel"><div class="panel-head"><div><h3>Ricavi mese per mese</h3><p>Previsto 2026 e consuntivo reale, mese per mese</p></div>${segHTML('ricavi')}</div>${main}</div>
+  <div class="panel"><div class="panel-head"><div><h3>Ricavi mese per mese</h3><p>Previsto 2026 e consuntivo reale, mese per mese${isT?' · colonna Previsto modificabile a mano':''}</p></div><div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">${prevResetBtn(state.co,['r26'])}${segHTML('ricavi')}</div></div>${main}</div>
   <div class="grid cols-2">
     <div class="panel"><div class="panel-head"><div><h3>Ricavi per anno</h3><p>Totale annuo, ${d.ricYears[0]}–2026</p></div></div><div id="ricAnno"></div></div>
     <div class="panel"><div class="panel-head"><div><h3>Profilo del previsionale 2026</h3><p>Distribuzione dei ricavi attesi</p></div></div>
@@ -819,9 +854,9 @@ function viewCosti(d,cons){
   q(()=>{const bars=d.costYears.map(y=>({label:y,value:sum(d.costiTot[y]),color:YEAR_COLORS[y]}));bars.push({label:'2026',value:sum(d.costiTot.prev26),color:'#1f2937',tag:'previsto'});drawBars('costAnno',{bars});});
   q(()=>drawStack('costStack',{a:d.costiMain.prev26,b:d.costiBuste.prev26,ca:'#1d4ed8',cb:'#f59e0b'}));
   const oper=sum(d.costiMain.prev26),buste=sum(d.costiBuste.prev26),tot=oper+buste;
-  const main=isT?prevRealTable(d.costiTot.prev26,cons.costiTot,false,null,cons.costiBuste):legendHTML(ck,costiSeries(d,cons))+`<div id="${ck}"></div>`;
+  const main=isT?prevRealTable(d.costiTot.prev26,cons.costiTot,false,null,cons.costiBuste,state.co,'c26'):legendHTML(ck,costiSeries(d,cons))+`<div id="${ck}"></div>`;
   return `
-  <div class="panel"><div class="panel-head"><div><h3>Costi totali mese per mese</h3><p>Operativi + buste paga · previsto 2026 e consuntivo reale</p></div>${segHTML('costi')}</div>${main}</div>
+  <div class="panel"><div class="panel-head"><div><h3>Costi totali mese per mese</h3><p>Operativi + buste paga · previsto 2026 e consuntivo reale${isT?' · colonna Previsto modificabile a mano':''}</p></div><div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">${prevResetBtn(state.co,['c26'])}${segHTML('costi')}</div></div>${main}</div>
   <div class="grid cols-2">
     <div class="panel"><div class="panel-head"><div><h3>Costi per anno</h3><p>Totale annuo, ${d.costYears[0]}–2026</p></div></div><div id="costAnno"></div></div>
     <div class="panel"><div class="panel-head"><div><h3>Composizione previsto 2026</h3><p>Costi operativi vs buste paga, per mese</p></div></div>
@@ -935,6 +970,7 @@ function yearMatrix(years,favorHigh){
   return `<div class="tscroll"><table class="dtable matrix"><thead><tr>${head}</tr></thead><tbody>${body}${totRow}${medRow}${varRow}</tbody></table></div>`;
 }
 function viewPrev27(d){
+  const co=state.co;
   const p=d.prev27; if(!p)return '<div class="panel"><div class="empty"><h3>Previsionale 2027 non disponibile</h3></div></div>';
   const ric=p.ricavi, cm=p.costiMain, cb=p.costiBuste;
   const tot=cm.map((x,i)=>x+cb[i]), ut=ric.map((x,i)=>x-tot[i]);
@@ -943,7 +979,7 @@ function viewPrev27(d){
   const K=(cls,lab,val,sub)=>`<div class="kpi ${cls}"><div class="bar"></div><div class="lab">${lab}</div><div class="val">${val}</div><div class="sub">${sub}</div></div>`;
   let rows='';
   for(let i=0;i<12;i++){const u=ut[i];
-    rows+=`<tr><td>${MESI_FULL[i]}</td><td class="r">${eur(ric[i])}</td><td class="r">${eur(cm[i])}</td><td class="r">${eur(cb[i])}</td><td class="r">${eur(tot[i])}</td><td class="r"><span class="${u>=0?'up':'down'}" style="font-weight:600">${eur(u)}</span></td></tr>`;}
+    rows+=`<tr><td>${MESI_FULL[i]}</td><td class="r">${prevInput(co,'r27',i,ric[i])}</td><td class="r">${prevInput(co,'cm27',i,cm[i])}</td><td class="r">${prevInput(co,'cb27',i,cb[i])}</td><td class="r">${eur(tot[i])}</td><td class="r"><span class="${u>=0?'up':'down'}" style="font-weight:600">${eur(u)}</span></td></tr>`;}
   rows+=`<tr class="tot"><td>Totale 2027</td><td class="r">${eur(R)}</td><td class="r">${eur(CM)}</td><td class="r">${eur(CB)}</td><td class="r">${eur(C)}</td><td class="r"><span class="${U>=0?'up':'down'}">${eur(U)}</span></td></tr>`;
   q(()=>drawLine('p27ric',{series:[
     {key:'2027',name:'Ricavi 2027 (prev.)',color:C_PREV,values:ric,width:2.6,markers:true},
@@ -958,7 +994,7 @@ function viewPrev27(d){
     ${K(U>=0?'':'rose','Utile 2027',eur(U),`<span class="pill ${U>=0?'':'neg'}">margine ${MG.toFixed(1)}%</span>`)}
     ${K('amber','Media mensile ricavi',eur(R/12),`<span class="mut">costi ${eur(C/12)}/mese</span>`)}
   </div>
-  <div class="panel"><div class="panel-head"><div><h3>Previsionale 2027 · dettaglio mensile</h3><p>Fatturato attivo (ricavi) e passivo (costi) stimato mese per mese · ${DATA[state.co].short}</p></div></div>
+  <div class="panel"><div class="panel-head"><div><h3>Previsionale 2027 · dettaglio mensile</h3><p>Fatturato attivo (ricavi) e passivo (costi) stimato mese per mese · ${DATA[state.co].short} · colonne Ricavi, Costi operativi e Buste modificabili a mano</p></div><div>${prevResetBtn(co,['r27','cm27','cb27'])}</div></div>
     <div class="tscroll"><table class="dtable"><thead><tr><th>Mese</th><th class="r">Ricavi</th><th class="r">Costi operativi</th><th class="r">Buste paga</th><th class="r">Costi totali</th><th class="r">Utile</th></tr></thead><tbody>${rows}</tbody></table></div></div>
   <div class="panel"><div class="panel-head"><div><h3>Ricavi 2027 vs 2025 e previsionale 2026</h3></div></div><div id="p27ric"></div></div>
   <div class="panel"><div class="panel-head"><div><h3>Utile mensile stimato 2027</h3></div></div><div id="p27ut"></div></div>
@@ -1278,7 +1314,7 @@ function bindUploads(root){
   });
 }
 function goView(v){state.view=v;render();window.scrollTo({top:0,behavior:'smooth'});}
-function resetCo(){if(!confirm('Azzerare tutti i dati caricati per '+DATA[state.co].short+'? Verranno rimossi tutti i file e i mesi torneranno ai valori del previsionale/Excel.'))return;STORE[state.co]={ricavi:{},costiOper:{},buste:{},flussi:{},uploads:[]};EDITING=null;saveStore();render();}
+function resetCo(){if(!confirm('Azzerare tutti i dati caricati per '+DATA[state.co].short+'? Verranno rimossi tutti i file e i mesi torneranno ai valori del previsionale/Excel.'))return;STORE[state.co]={ricavi:{},costiOper:{},buste:{},flussi:{},uploads:[],prevOv:{}};EDITING=null;applyPrevOv(state.co);saveStore();render();}
 
 /* ---- file handling ---- */
 function handleFiles(kind,files){
@@ -1883,6 +1919,7 @@ function applyImport(mode){
     recomputeOverrides(co);
   }
   STORE=migrate(STORE);
+  ['sanitech','nsa'].forEach(applyPrevOv);
   saveStore(); IMPORT_PENDING=null; EDITING=null; render();
   setTimeout(()=>{const b=document.getElementById('backupBody');if(b)b.innerHTML=`<div class="msg ok">Backup importato (${mode==='replace'?'sostituzione':'unione'}) e applicato al monitoraggio.</div>`;},30);
 }
