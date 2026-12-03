@@ -286,7 +286,7 @@ body{font-family:var(--body);background:var(--bg);color:var(--ink-800);-webkit-f
   <div class="topbar-in">
     <div class="brand">
       <div class="logo"><svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19V5"/><path d="M4 15l5-5 4 3 7-8"/></svg></div>
-      <div class="brand-txt"><b>FluentFinance</b><span>Monitoraggio Previsionale <span style="opacity:.6">· build 2026-12-03b</span></span></div>
+      <div class="brand-txt"><b>FluentFinance</b><span>Monitoraggio Previsionale <span style="opacity:.6">· build 2026-12-03c</span></span></div>
     </div>
     <div class="spacer"></div>
     <div class="topbtns">
@@ -363,6 +363,7 @@ function migrate(s){
     if(!s[co].accantonamenti)s[co].accantonamenti={iva:{},tfr:{}};
     s[co].accantonamenti.iva=s[co].accantonamenti.iva||{};
     s[co].accantonamenti.tfr=s[co].accantonamenti.tfr||{};
+    s[co].accantonamenti.ivaPrel=s[co].accantonamenti.ivaPrel||[]; // prelievi dal fondo IVA
     s[co].weeks=s[co].weeks||{};
     s[co].prevOv=s[co].prevOv||{}; // modifiche manuali al previsionale (2026 e 2027), per mese
   }
@@ -435,9 +436,10 @@ function applyHistOv(co){
 const uid=()=>Date.now().toString(36)+'-'+Math.random().toString(36).slice(2,7);
 /* rebuild flat month overrides from the list of uploaded files (chronological, last wins) */
 function recomputeOverrides(co){
-  const t={ricavi:{},costiOper:{},buste:{},flussi:{}}, hist={ricavi:{},costiOper:{},buste:{}}, wk={};
+  const t={ricavi:{},costiOper:{},buste:{},flussi:{}}, hist={ricavi:{},costiOper:{},buste:{}}, wk={}, gm={};
   STORE[co].uploads.slice().sort((a,b)=>a.ts-b.ts).forEach(u=>{
     const uy=u.year||2026;
+    if(u.groupama)u.groupama.forEach(k=>gm[k]=true); // mesi con rata Groupama (per il TFR)
     for(const m in u.months){
       if(uy===2026)t[u.target][m]=u.months[m];      // consuntivo 2026 (invariato)
       if(hist[u.target])hist[u.target][uy+'-'+(+m)]=u.months[m]; // versione con anno (storico)
@@ -457,14 +459,15 @@ function recomputeOverrides(co){
       }
     }
   });
-  STORE[co].ricavi=t.ricavi;STORE[co].costiOper=t.costiOper;STORE[co].buste=t.buste;STORE[co].flussi=t.flussi;STORE[co].weeks=wk;STORE[co].hist=hist;
+  STORE[co].ricavi=t.ricavi;STORE[co].costiOper=t.costiOper;STORE[co].buste=t.buste;STORE[co].flussi=t.flussi;STORE[co].weeks=wk;STORE[co].hist=hist;STORE[co].groupamaMonths=gm;
   if(typeof applyHistOv==='function')applyHistOv(co);
 }
-function addUpload(co,kind,target,filename,months,weeks,openings,year){
+function addUpload(co,kind,target,filename,months,weeks,openings,year,groupama){
   const rec={id:uid(),kind,target,filename,ts:Date.now(),months};
   if(weeks&&Object.keys(weeks).length)rec.weeks=weeks;
   if(openings&&openings.length)rec.openings=openings;
   if(year)rec.year=+year;
+  if(groupama&&groupama.length)rec.groupama=groupama;
   STORE[co].uploads.push(rec);
   recomputeOverrides(co);saveStore();
 }
@@ -1222,41 +1225,62 @@ function viewConfronto(d){
 }
 
 /* ================= ACCANTONAMENTI ================= */
+const GROUPAMA_TFR={sanitech:500,nsa:250}; // accantonamento TFR per rata Groupama (letta dagli estratti)
+function tfrAutoMap(co){const gm=STORE[co].groupamaMonths||{},m={};for(let i=0;i<12;i++)if(gm[YEAR+'-'+i])m[i]=GROUPAMA_TFR[co];return m;}
+function accAuto(co,kind){return kind==='tfr'?tfrAutoMap(co):{};}
+function accVal(co,kind,i){const ov=STORE[co].accantonamenti[kind]||{};if(hasOv(ov,i))return {v:ov[i],auto:false};const a=accAuto(co,kind);if(hasOv(a,i))return {v:a[i],auto:true};return {v:null,auto:false};}
+function ivaPrelTot(co){return (STORE[co].accantonamenti.ivaPrel||[]).reduce((s,p)=>s+(p.amount||0),0);}
 function accTable(co,kind){
-  const ov=STORE[co].accantonamenti[kind]||{};
   let rows='',cum=0,tot=0;
   for(let i=0;i<12;i++){
-    const v=hasOv(ov,i)?ov[i]:null; if(v!=null){cum+=v;tot+=v;}
-    rows+=`<tr class="${v!=null?'has':''}" data-accrow="${kind}-${i}"><td>${MESI_FULL[i]}</td><td class="r"><input type="number" step="10" inputmode="decimal" value="${v!=null?v:''}" placeholder="—" data-acc="${kind}" data-mi="${i}"></td><td class="r sm" data-cum="${kind}-${i}">${v!=null?eur(cum):'—'}</td></tr>`;
+    const e=accVal(co,kind,i); const v=e.v; if(v!=null){cum+=v;tot+=v;}
+    rows+=`<tr class="${v!=null?'has':''}" data-accrow="${kind}-${i}"><td>${MESI_FULL[i]}</td><td class="r"><input type="number" step="10" inputmode="decimal" value="${v!=null?Math.round(v*100)/100:''}" placeholder="—" data-acc="${kind}" data-mi="${i}"${e.auto?' title="dalla rata Groupama dell estratto — scrivi per correggere a mano" style="border-color:var(--amber);color:var(--amber);font-weight:700"':''}></td><td class="r sm" data-cum="${kind}-${i}">${v!=null?eur(cum):'—'}</td></tr>`;
   }
   return {html:`<table class="dtable"><thead><tr><th>Mese</th><th class="r">Accantonato</th><th class="r">Cumulato</th></tr></thead><tbody>${rows}<tr class="tot"><td>Totale ${YEAR}</td><td class="r" data-acctot="${kind}">${eur(tot)}</td><td class="r" data-acccum="${kind}">${eur(tot)}</td></tr></tbody></table>`, tot};
 }
+function ivaPrelHTML(co){
+  const list=STORE[co].accantonamenti.ivaPrel||[];
+  const items=list.map((p,i)=>`<div class="fr" style="align-items:center"><span class="sm">${p.ts?new Date(p.ts).toLocaleDateString('it-IT'):''}</span><span style="font-family:var(--mono);font-weight:600">− ${eur(p.amount)}</span><button type="button" onclick="removeIvaPrel(${i})" title="Annulla prelievo" style="border:none;background:none;color:var(--rose);cursor:pointer;font-size:15px;line-height:1">✕</button></div>`).join('');
+  return `<div style="margin-top:12px;border-top:1px solid var(--line);padding-top:12px">
+    <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+      <input type="number" step="10" inputmode="decimal" id="ivaPrelInput" placeholder="importo prelevato" style="flex:1;min-width:140px;font-family:var(--mono);font-size:13px;border:1px solid var(--line);border-radius:8px;padding:7px 9px">
+      <button type="button" onclick="prelevaIva()" style="font-weight:600;color:#fff;background:#0e7490;border:none;border-radius:8px;padding:8px 12px;cursor:pointer">Preleva IVA accantonata</button>
+    </div>
+    ${list.length?`<div class="filelist" style="margin-top:10px">${items}<div class="fr" style="border:none;font-weight:700;color:var(--ink-800)"><span>Totale prelevato</span><span style="font-family:var(--mono)">${eur(ivaPrelTot(co))}</span></div></div>`:'<div class="sm" style="margin-top:8px;color:var(--ink-400)">Nessun prelievo registrato.</div>'}
+  </div>`;
+}
 function viewAccantonamenti(d){
-  const iva=accTable(state.co,'iva'), tfr=accTable(state.co,'tfr');
+  const co=state.co;
+  const iva=accTable(co,'iva'), tfr=accTable(co,'tfr');
+  const prel=ivaPrelTot(co), ivaDisp=iva.tot-prel;
+  const hasG=Object.keys(STORE[co].groupamaMonths||{}).some(k=>k.startsWith(YEAR+'-'));
   return `
   <div class="panel">
-    <div class="panel-head"><div><h3>Accantonamenti · ${DATA[state.co].short}</h3><p>Inserisci o modifica manualmente l'importo accantonato ogni mese: scrivi nelle celle della colonna "Accantonato". Il cumulato e i totali si aggiornano subito.</p></div></div>
+    <div class="panel-head"><div><h3>Accantonamenti · ${DATA[co].short}</h3><p>IVA: inserisci a mano l'importo accantonato ogni mese e registra i prelievi col pulsante. TFR: la rata <b>Groupama</b> letta dagli estratti compila il mese automaticamente (${eur(GROUPAMA_TFR[co])}/rata); puoi sempre correggere a mano.</p></div></div>
     <div class="acc-sum">
-      <div class="acc-c" style="border-color:#0e749033"><span class="acc-l"><span class="dotc" style="background:#0e7490"></span>Fondo IVA accantonato</span><span class="acc-v" style="color:#0e7490" data-accsum="iva">${eur(iva.tot)}</span></div>
+      <div class="acc-c" style="border-color:#0e749033"><span class="acc-l"><span class="dotc" style="background:#0e7490"></span>Fondo IVA disponibile</span><span class="acc-v" style="color:#0e7490" data-accdisp="iva">${eur(ivaDisp)}</span></div>
       <div class="acc-c" style="border-color:#7c3aed33"><span class="acc-l"><span class="dotc" style="background:#7c3aed"></span>Fondo TFR accantonato</span><span class="acc-v" style="color:#7c3aed" data-accsum="tfr">${eur(tfr.tot)}</span></div>
     </div>
   </div>
   <div class="grid cols-2">
-    <div class="panel"><div class="panel-head"><div><h3>Accantonamento IVA</h3><p>Importo mensile riservato per l'IVA da versare</p></div></div>${iva.html}</div>
-    <div class="panel"><div class="panel-head"><div><h3>Accantonamento TFR</h3><p>Importo mensile riservato per il TFR dei dipendenti</p></div></div>${tfr.html}</div>
+    <div class="panel"><div class="panel-head"><div><h3>Accantonamento IVA</h3><p>Accantonato ${eur(iva.tot)} · prelevato ${eur(prel)} · <b>disponibile ${eur(ivaDisp)}</b></p></div></div>${iva.html}${ivaPrelHTML(co)}</div>
+    <div class="panel"><div class="panel-head"><div><h3>Accantonamento TFR</h3><p>${hasG?'Compilato dalle rate Groupama degli estratti · correggibile a mano':'Importo mensile riservato per il TFR (carica un estratto con la rata Groupama per compilarlo da solo)'}</p></div></div>${tfr.html}</div>
   </div>`;
 }
 function recomputeAccDisplay(kind){
-  const acc=STORE[state.co].accantonamenti[kind]; let cum=0,tot=0;
+  const co=state.co; let cum=0,tot=0;
   for(let i=0;i<12;i++){
-    const has=hasOv(acc,i), v=has?acc[i]:null; if(has){cum+=v;tot+=v;}
-    const cell=document.querySelector(`[data-cum="${kind}-${i}"]`); if(cell)cell.textContent=has?eur(cum):'—';
-    const row=document.querySelector(`[data-accrow="${kind}-${i}"]`); if(row)row.classList.toggle('has',has);
+    const e=accVal(co,kind,i), v=e.v; if(v!=null){cum+=v;tot+=v;}
+    const cell=document.querySelector(`[data-cum="${kind}-${i}"]`); if(cell)cell.textContent=v!=null?eur(cum):'—';
+    const row=document.querySelector(`[data-accrow="${kind}-${i}"]`); if(row)row.classList.toggle('has',v!=null);
   }
   const t=document.querySelector(`[data-acctot="${kind}"]`); if(t)t.textContent=eur(tot);
   const c=document.querySelector(`[data-acccum="${kind}"]`); if(c)c.textContent=eur(tot);
   const s=document.querySelector(`[data-accsum="${kind}"]`); if(s)s.textContent=eur(tot);
+  if(kind==='iva'){const dd=document.querySelector('[data-accdisp="iva"]'); if(dd)dd.textContent=eur(tot-ivaPrelTot(co));}
 }
+function prelevaIva(){const inp=document.getElementById('ivaPrelInput');if(!inp)return;const raw=(inp.value||'').trim();const v=parseFloat(raw.replace(/\./g,'').replace(',','.'));if(!v||isNaN(v)||v<=0){inp.focus();return;}const a=STORE[state.co].accantonamenti;a.ivaPrel=a.ivaPrel||[];a.ivaPrel.push({ts:Date.now(),amount:Math.round(v*100)/100});saveStore();render();}
+function removeIvaPrel(i){const a=STORE[state.co].accantonamenti;if(a.ivaPrel&&a.ivaPrel[i]){a.ivaPrel.splice(i,1);saveStore();render();}}
 function bindAccantonamenti(root){
   root.querySelectorAll('input[data-acc]').forEach(inp=>{
     inp.addEventListener('input',()=>{
@@ -1449,7 +1473,7 @@ function isPdfBytes(b,name){ return (b&&b.length>4&&b[0]===0x25&&b[1]===0x50&&b[
 function firstAmountStr(s){const m=(s||'').match(/-?\d{1,3}(?:[.\s]\d{3})+,\d{2}|-?\d+,\d{2}/);return m?m[0]:'';}
 async function estrattoPdfToRows(bytes){
   const pdf=await pdfjsLib.getDocument({data:bytes}).promise;
-  const movs=[]; let movPages=0; const openings=[];
+  const movs=[]; let movPages=0; const openings=[]; const groupama=[];
   const STARTS_AMT=/^\s*-?\d{1,3}(?:[.\s]\d{3})*,\d{2}(?!\d)/; // l'item INIZIA con un importo (gestisce importo fuso con descrizione)
   for(let pn=1;pn<=pdf.numPages;pn++){
     const page=await pdf.getPage(pn);
@@ -1493,17 +1517,33 @@ async function estrattoPdfToRows(bytes){
       if(ave===''&&dare==='')return;                            // nessun importo
       movs.push([val,ave,dare]);                                // [data valuta, entrate(avere), uscite(dare)]
     });
+    // rata Groupama -> accantonamento TFR: la descrizione può essere su righe di continuazione
+    // (senza data), quindi faccio una scansione a livello di pagina. Produce chiavi 'YYYY-M'.
+    const pageText=items.map(it=>it.s).join(' ');
+    if(/groupama/i.test(pageText)){
+      let g,found=false;
+      const gIso=/(\d{4})-(\d{1,2})-\d{1,2}[^A-Za-z]{0,12}groupama/ig;
+      while((g=gIso.exec(pageText))){groupama.push(g[1]+'-'+(+g[2]-1));found=true;}
+      if(!found){
+        const gDmy=/(\d{1,2})\/(\d{1,2})\/(\d{2,4})[^A-Za-z]{0,12}groupama/ig;
+        while((g=gDmy.exec(pageText))){let y=+g[3];if(y<100)y+=2000;groupama.push(y+'-'+(+g[2]-1));found=true;}
+      }
+      if(!found){
+        // nessuna data accanto a "groupama": uso le date valuta dei movimenti di questa pagina
+        movs.forEach(m=>{const dt=parseDate(m[0]);if(dt)groupama.push(dt.getFullYear()+'-'+dt.getMonth());});
+      }
+    }
   }
-  return {movs,movPages,numPages:pdf.numPages,openings};
+  return {movs,movPages,numPages:pdf.numPages,openings,groupama:[...new Set(groupama)]};
 }
 async function parseFlussiPDF(fname,bytes,scope){
   try{
     if(typeof pdfjsLib==='undefined'){msgBox('flussi','err','Libreria PDF non caricata. Serve internet al primo avvio.');return;}
     try{ if(pdfjsLib.GlobalWorkerOptions)pdfjsLib.GlobalWorkerOptions.workerSrc='https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js'; }catch(e){}
     msgBox('flussi','ok','Lettura del PDF dell\'estratto conto in corso…');
-    const {movs,movPages,openings}=await estrattoPdfToRows(bytes);
+    const {movs,movPages,openings,groupama}=await estrattoPdfToRows(bytes);
     if(!movs.length){msgBox('flussi','err','Nessun movimento riconosciuto nel PDF. Verifica che sia un estratto conto con la tabella DATA / VALUTA / MOV.DARE / MOV.AVERE / DESCRIZIONE.');return;}
-    PARSE.flussi={fname,headers:['Data valuta','Entrate (avere)','Uscite (dare)'],rows:movs,dateIdx:0,mode:'two',inIdx:1,outIdx:2,saldoIdx:-1,scope:scope||null,isPdf:true,movPages,openings:openings||[]};
+    PARSE.flussi={fname,headers:['Data valuta','Entrate (avere)','Uscite (dare)'],rows:movs,dateIdx:0,mode:'two',inIdx:1,outIdx:2,saldoIdx:-1,scope:scope||null,isPdf:true,movPages,openings:openings||[],groupama:groupama||[]};
     renderFlussiPreview();
   }catch(e){ msgBox('flussi','err','Errore nella lettura del PDF: '+e.message); }
 }
@@ -1705,11 +1745,12 @@ function parseFlussi(fname,bytes,scope){
   renderFlussiPreview();
 }
 function aggregateFlussi(p){
-  const inn=Array(12).fill(0),out=Array(12).fill(0),cnt=Array(12).fill(0),years={},weeks={};
+  const inn=Array(12).fill(0),out=Array(12).fill(0),cnt=Array(12).fill(0),years={},weeks={},groupama=[];
   let skipped=0,noDate=0;
   p.rows.forEach(r=>{
     const dt=parseDate(r[p.dateIdx]);
     if(p.scope&&p.scope.mode==='manual'){ if(!dt||!rowInScope(dt,p.scope)){skipped++;return;} }
+    if(dt&&r.some(c=>c!=null&&/groupama/i.test(String(c))))groupama.push(dt.getFullYear()+'-'+dt.getMonth()); // rata Groupama -> TFR
     const mi=dt?dt.getMonth():bucketMonth(r[p.dateIdx]);
     if(mi==null){noDate++;return;}
     const yr=dt?dt.getFullYear():bucketYear(r[p.dateIdx]); if(yr)years[yr]=(years[yr]||0)+1;
@@ -1730,7 +1771,7 @@ function aggregateFlussi(p){
   });
   Object.values(weeks).forEach(w=>{w.in=Math.round(w.in*100)/100;w.out=Math.round(w.out*100)/100;delete w._ts;
     if(w.byMonth)for(const k in w.byMonth){w.byMonth[k].in=Math.round(w.byMonth[k].in*100)/100;w.byMonth[k].out=Math.round(w.byMonth[k].out*100)/100;}});
-  return {inn,out,cnt,skipped,noDate,years,weeks};
+  return {inn,out,cnt,skipped,noDate,years,weeks,groupama:[...new Set(groupama)]};
 }
 function renderFlussiPreview(){
   const p=PARSE.flussi,body=document.getElementById('body-flussi');if(!p||!body)return;
@@ -1762,7 +1803,8 @@ function renderFlussiPreview(){
     // scrivere override mensili senza anno (che altrimenti finirebbero sul 2026). Se non ci sono settimane
     // (estratto senza date) ripiego sugli importi mensili.
     const hasWeeks=Object.keys(wkObj).length>0;
-    addUpload(co,'flussi','flussi',p.fname, hasWeeks?{}:months, wkObj, p.openings||[]);
+    const gmSet=new Set([...(agg.groupama||[]),...(p.groupama||[])]); // già chiavi 'YYYY-M' (PDF ed Excel)
+    addUpload(co,'flussi','flussi',p.fname, hasWeeks?{}:months, wkObj, p.openings||[], undefined, [...gmSet]);
     // porta la vista Cassa sull'anno predominante dell'estratto, così l'aggiornamento è subito visibile
     const yrCount={}; Object.keys(wkObj).forEach(k=>{const bm=wkObj[k].byMonth||{};for(const mk in bm){const y=+mk.split('-')[0];yrCount[y]=(yrCount[y]||0)+((bm[mk].in||0)+(bm[mk].out||0));}});
     const topYr=Object.keys(yrCount).sort((a,b)=>yrCount[b]-yrCount[a])[0];
